@@ -62,3 +62,13 @@ test('a second read is served from the in-process cache', async () => {
   assert.equal(second.stale, false)
   assert.equal(second.menu.items.length, first.menu.items.length)
 })
+
+test('POS availability respects explicit state and validates tracked inventory', async () => {
+  const { menuAvailability } = await import('../src/cms/menu.mjs')
+  assert.equal(menuAvailability({ menuAvailability: 'sold_out' }), 'unavailable')
+  assert.equal(menuAvailability({ menuAvailability: 'unavailable', trackInventory: false }), 'unavailable')
+  assert.equal(menuAvailability({ menuAvailability: 'available', trackInventory: true, inventory: null }), 'unavailable')
+  assert.equal(menuAvailability({ trackInventory: true, inventory: 1.5 }), 'unavailable')
+  assert.equal(menuAvailability({ trackInventory: true, inventory: 2 }), 'available')
+  assert.equal(menuAvailability({ trackInventory: false }), 'available')
+})

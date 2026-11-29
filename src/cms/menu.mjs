@@ -16,12 +16,11 @@ import { TimedCache } from '../lib/cache.mjs'
 import { mediaPath } from '../lib/media.mjs'
 import { toPlainText } from '../lib/richtext.mjs'
 import { cmsJson, cmsList } from './client.mjs'
-import { dirFor, getSite, localeFor } from './site.mjs'
+import { dirFor, getSite, isActive, localeFor } from './site.mjs'
 
-// The screen is one continuous list (no pagination), so the catalogue is read in
-// one go. Any limit is a cap: a café's menu is far below 200 items, and a score is
+// The screen is one continuous list; collection reads are paginated. Reviews are
 // averaged over the latest 1000 approved reviews rather than the entire history.
-const PRODUCT_LIMIT = 200
+const PRODUCT_LIMIT = 100
 const REVIEW_LIMIT = 1000
 
 /**
@@ -44,7 +43,7 @@ const TILES = [
   { emoji: '🧁', tint: '#f6ece1' },
 ]
 
-const cache = new TimedCache({ ttlMs: 30_000, staleMs: 24 * 60 * 60_000 })
+const cache = new TimedCache({ ttlMs: 30_000, staleMs: 60_000 })
 
 const idOf = (value) => {
   if (!value) return null
@@ -156,6 +155,37 @@ const reviewsQuery = (locale) =>
     'where[and][2][status][equals]=approved',
   ].join('&')
 
+// Read every page; Payload may cap a requested limit below what we send.
+async function productPages(locale) {
+  const products = []
+  let page = 1
+  while (true) {
+    const data = await cmsJson(
+      `products?limit=${PRODUCT_LIMIT}&page=${page}&depth=1&locale=${encodeURIComponent(locale)}` +
+        '&where[_status][equals]=published',
+    )
+    if (!Array.isArray(data?.docs)) throw new Error('invalid-products-response')
+    products.push(...data.docs)
+    if (data.hasNextPage === true || (Number.isInteger(data.totalPages) && page < data.totalPages)) {
+      if (!data.docs.length || page >= 1000) throw new Error('invalid-products-pagination')
+      page += 1
+    } else break
+  }
+  return products
+}
+
+export function menuAvailability(product) {
+  if (product.menuAvailability === 'sold_out') return 'unavailable'
+  if (product.menuAvailability != null && product.menuAvailability !== 'available') return 'unavailable'
+  if (product.trackInventory) {
+    const stock = product.inventory
+    if (!Number.isInteger(stock) || stock <= 0) return 'unavailable'
+  }
+  return 'available'
+}
+
+const menuOrder = (value) => typeof value === 'number' && Number.isFinite(value) ? value : Infinity
+
 async function loadMenu() {
   const { site, reason } = await getSite()
   if (!site) {
@@ -164,24 +194,38 @@ async function loadMenu() {
     throw error
   }
 
+  if (!isActive(site)) {
+    const error = new Error('site-inactive')
+    error.fatal = true
+    throw error
+  }
+
   const locale = localeFor(site)
   const currency = isCurrencyCode(site?.store?.currency) ? site.store.currency : 'IRT'
 
-  const [products, terms, reviews] = await Promise.all([
+  const [products, terms, reviews, taxonomies] = await Promise.all([
     // A site key sees drafts too, so the published filter is this renderer's job.
-    cmsJson(
-      `products?limit=${PRODUCT_LIMIT}&depth=1&sort=-createdAt&locale=${locale}` +
-        '&where[_status][equals]=published',
-    ).then((data) => (Array.isArray(data?.docs) ? data.docs : [])),
+    productPages(locale),
     cmsList(`taxonomy-terms?limit=300&depth=0&locale=${locale}`, { label: 'taxonomy-terms' }),
     cmsList(reviewsQuery(locale), { label: 'comments' }),
+    cmsList('taxonomy-definitions?limit=300&depth=0', { label: 'taxonomy-definitions' }),
   ])
 
   const termsById = new Map(terms.map((term) => [term.id, term]))
-  const taxonomyId = pickMenuTaxonomy(products, termsById)
+  const taxonomyId = taxonomies.find((taxonomy) => taxonomy.key === 'cafe_menu_category')?.id ?? pickMenuTaxonomy(products, termsById)
   const ratings = ratingsByProduct(reviews)
 
-  const items = products.map((product, index) => {
+  // POS-managed items use their category and accounting order, not creation date.
+  // Keep the original order for ordinary catalogue products.
+  const posProducts = products.filter((product) => product.menuSourceSystem).sort((a, b) => {
+    const term = (p) => idsOf(p.terms).map((id) => termsById.get(id)).find((t) => t && (!taxonomyId || idOf(t.taxonomy) === taxonomyId))
+    return (menuOrder(term(a)?.menuOrder) - menuOrder(term(b)?.menuOrder)) ||
+      (menuOrder(a.menuOrder) - menuOrder(b.menuOrder)) ||
+      String(a.menuSourceId || a.id).localeCompare(String(b.menuSourceId || b.id))
+  })
+  let posIndex = 0
+  const ordered = products.map((product) => product.menuSourceSystem ? posProducts[posIndex++] : product)
+  const items = ordered.map((product, index) => {
     const tile = TILES[index % TILES.length]
     const stats = ratings.get(product.id)
     const rating = stats ? Math.round((stats.sum / stats.count) * 10) / 10 : 0
@@ -200,7 +244,7 @@ async function loadMenu() {
       price: priceOf(product),
       sellPrice: compareAtPriceOf(product),
       stock: tracked ? (Number.isFinite(inventory) ? inventory : 0) : null,
-      status: tracked && !(inventory > 0) ? 'unavailable' : 'available',
+      status: menuAvailability(product),
       created: product.createdAt ?? null,
       createdLabel: formatDate(product.createdAt, locale),
       emoji: tile.emoji,
