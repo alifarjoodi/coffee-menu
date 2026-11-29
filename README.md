@@ -70,7 +70,7 @@ browser.
 
 ## How the CMS becomes a menu
 
-`GET /api/menu` (theme-owned, cached for 30s, last good answer kept for a day) maps
+`GET /api/menu` (theme-owned, cached for 30s, last good answer kept for at most 60s) maps
 the site's catalogue onto the screen:
 
 | Screen | CMS |
@@ -108,7 +108,7 @@ Details that are the contract, not a preference:
 
 | Route | Owner | Notes |
 |-------|-------|-------|
-| `GET /` | theme | The screen; theme tokens and branding injected into the document |
+| `GET /`, `/menu` | theme | The screen; theme tokens and branding injected into the document |
 | `GET /styles.css`, `/app.js` | theme | The original assets |
 | `GET /api/menu` | theme | Products → item list (`no-store`; revalidation is the authority) |
 | `GET /api/site` | CMS, proxied | Keyed, allowlisted (`proxiesApi: true`) |
@@ -124,12 +124,12 @@ holding page (200, `noindex`), never content.
 ## Caching and revalidation
 
 `/api/site` and the menu are held in memory: 30 seconds of freshness, last-good kept
-for a day. The catalogue is read in one request (up to 200 products) because the
+for a day. The catalogue is read across all pages because the
 screen is one continuous list; the score is the average of up to 1000 approved
 reviews, which is the same number a browser would show and one DB read. `POST /api/revalidate` verifies `x-eshobe-signature` (HMAC-SHA256 of the
 exact raw body bytes — `x-eshobe-timestamp` is not signed in this v1 contract),
 purges, and answers. A lost notice only costs at most the timer's 30 seconds, and a
-CMS outage serves the previous menu instead of taking the storefront down.
+CMS outage serves the previous menu for at most 60 seconds, so POS availability is not kept stale for a day.
 
 ## Deploy
 
@@ -164,3 +164,5 @@ npm test
 - `menu.test.mjs` — products → items against the fixture CMS
 - `screen.test.mjs` — `app.js` executed against a DOM stub: rows, prices, images, empty state
 - `shell.test.mjs` — the document is unchanged when the site has nothing to inject
+
+POS-managed items are ordered by café category and item order, and their availability follows `menuAvailability` and inventory. This integration displays a read-only menu: modifier selection, café checkout, QR table ordering and receipts are not implemented. The existing cart does not submit an order. A real CMS URL and site key/domain are required to connect to a live site.

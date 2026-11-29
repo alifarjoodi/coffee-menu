@@ -241,7 +241,7 @@ async function route(req, res) {
     return json(res, 405, { error: 'Method Not Allowed' })
   }
 
-  if (pathname === '/' || pathname === '/index.html') {
+  if (pathname === '/' || pathname === '/menu' || pathname === '/index.html') {
     const { site } = await getSite()
     if (site && !isActive(site)) {
       return send(res, 200, holdingPage(site.name), {
